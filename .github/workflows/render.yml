@@ -9,10 +9,8 @@ on:
         description: "Premisa opcional de la historia (ej: In this town, everyone has a shadow monster...)"
         required: false
         default: ""
-  schedule:
-    # Ejecución automática 1 vez al día a las 08:00 UTC (09:00 Madrid)
-    # Descomenta la línea de abajo cuando ya hayas probado todo
-    # - cron: "0 8 * * *"
+  # schedule:
+  #   - cron: "0 8 * * *"
 
 permissions:
   contents: write
