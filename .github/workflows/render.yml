@@ -1,0 +1,149 @@
+name: AI Story Generator (3 Parts)
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      premise:
+        description: "Premisa opcional de la historia (ej: In this town, everyone has a shadow monster...)"
+        required: false
+        default: ""
+  schedule:
+    # Ejecución automática 1 vez al día a las 08:00 UTC (09:00 Madrid)
+    # Descomenta la línea de abajo cuando ya hayas probado todo
+    # - cron: "0 8 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  render-story:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Instalar FFmpeg y librerías de Chromium para Remotion
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+            libxrandr2 libgbm1 libasound2t64 || sudo apt-get install -y ffmpeg
+
+      - name: Instalar dependencias de Python
+        run: |
+          pip install --upgrade pip
+          pip install google-genai edge-tts faster-whisper
+
+      - name: Instalar dependencias de Node.js (Remotion + Three.js)
+        run: npm install --legacy-peer-deps
+
+      - name: Generar guion, voz y subtítulos (3 partes)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TTS_VOICE: "en-US-GuyNeural"
+        run: |
+          PREMISE=""
+          if [ "${{ github.event_name }}" == "issues" ]; then
+            PREMISE="${{ github.event.issue.title }} ${{ github.event.issue.body }}"
+          elif [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            PREMISE="${{ github.event.inputs.premise }}"
+          fi
+          python3 generate_story.py "$PREMISE"
+
+      - name: Renderizar las 3 partes en 3D con Remotion
+        run: |
+          mkdir -p public rendered
+          cp output/voice_part*.mp3 public/
+
+          python3 - << 'EOF'
+          import json, subprocess
+
+          story = json.loads(open("output/story.json", encoding="utf-8").read())
+          character = story["character"]
+
+          for part in story["parts"]:
+              n = part["part"]
+              words = json.loads(open(f"output/words_part{n}.json", encoding="utf-8").read())
+              props = {
+                  "audioFile": part["audio_file"],
+                  "words": words,
+                  "scenes": part["scenes"],
+                  "character": character,
+                  "choiceA": part.get("choice_a", ""),
+                  "choiceB": part.get("choice_b", ""),
+                  "durationInSeconds": part["duration"],
+              }
+              props_path = f"output/props_part{n}.json"
+              open(props_path, "w", encoding="utf-8").write(json.dumps(props, ensure_ascii=False))
+              out_mp4 = f"rendered/part_{n}.mp4"
+              print(f"Renderizando Parte {n} -> {out_mp4}...")
+              subprocess.run([
+                  "npx", "remotion", "render", "src/index.ts", "StoryVideo", out_mp4,
+                  f"--props={props_path}",
+                  "--gl=angle",
+                  "--concurrency=2"
+              ], check=True)
+          EOF
+
+      - name: Crear GitHub Release público con los 3 vídeos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="story-${{ github.run_number }}"
+          gh release create "$TAG" rendered/part_1.mp4 rendered/part_2.mp4 rendered/part_3.mp4 \
+            --title "Story #${{ github.run_number }}" \
+            --notes "Auto-generated 3-part anime Roblox story"
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
+
+      - name: Enviar los 3 vídeos a Make.com en orden
+        env:
+          MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$MAKE_WEBHOOK_URL" ]; then
+            echo "AVISO: MAKE_WEBHOOK_URL no está configurado aún. Saltando envío a Make.com."
+            exit 0
+          fi
+
+          python3 - << 'EOF'
+          import json, os, time, urllib.request
+
+          webhook = os.environ["MAKE_WEBHOOK_URL"]
+          repo = os.environ["REPO"]
+          tag = os.environ["RELEASE_TAG"]
+          story = json.loads(open("output/story.json", encoding="utf-8").read())
+
+          for part in story["parts"]:
+              n = part["part"]
+              video_url = f"https://github.com/{repo}/releases/download/{tag}/part_{n}.mp4"
+              payload = {
+                  "video_url": video_url,
+                  "title": part["title"],
+                  "caption": part["caption"],
+                  "part": n
+              }
+              req = urllib.request.Request(
+                  webhook,
+                  data=json.dumps(payload).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+                  method="POST"
+              )
+              print(f"Enviando Parte {n} ({video_url}) a Make.com...")
+              with urllib.request.urlopen(req) as resp:
+                  print(resp.read().decode("utf-8"))
+              time.sleep(5)
+          EOF
