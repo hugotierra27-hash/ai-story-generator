@@ -92,7 +92,7 @@ jobs:
               subprocess.run([
                   "npx", "remotion", "render", "src/index.ts", "StoryVideo", out_mp4,
                   f"--props={props_path}",
-                  "--gl=angle",
+                  "--gl=swiftshader",
                   "--concurrency=2"
               ], check=True)
           EOF
